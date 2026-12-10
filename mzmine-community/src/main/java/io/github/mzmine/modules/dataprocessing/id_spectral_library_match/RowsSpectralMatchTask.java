@@ -36,6 +36,7 @@ import io.github.mzmine.datamodel.PseudoSpectrum;
 import io.github.mzmine.datamodel.Scan;
 import io.github.mzmine.datamodel.features.FeatureListRow;
 import io.github.mzmine.datamodel.msms.DDAMsMsInfo;
+import io.github.mzmine.modules.dataprocessing.group_spectral_networking.SpectralSignalFilter;
 import io.github.mzmine.modules.dataprocessing.id_ccscalc.CCSUtils;
 import io.github.mzmine.modules.dataprocessing.id_spectral_match_sort.SortSpectralMatchesTask;
 import io.github.mzmine.modules.io.import_spectral_library.SpectralLibraryImportTask;
@@ -52,6 +53,7 @@ import io.github.mzmine.parameters.parametertypes.tolerances.RITolerance;
 import io.github.mzmine.parameters.parametertypes.tolerances.RTTolerance;
 import io.github.mzmine.taskcontrol.AbstractTask;
 import io.github.mzmine.taskcontrol.TaskService;
+import io.github.mzmine.util.DataPointSorter;
 import io.github.mzmine.util.RIRecord;
 import io.github.mzmine.util.collections.BinarySearch;
 import io.github.mzmine.util.exceptions.MissingMassListException;
@@ -65,6 +67,7 @@ import io.github.mzmine.util.spectraldb.entry.SpectralDBAnnotation;
 import io.github.mzmine.util.spectraldb.entry.SpectralLibraryEntry;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -101,6 +104,8 @@ public class RowsSpectralMatchTask extends AbstractTask {
   private final FragmentScanSelection fragmentScanSelection;
   // only used for single spectrum searches
   private final Double singleScanPrecursorMZ;
+  // optional filter of the query signals before matching, null to match the whole mass list
+  private final @Nullable SpectralSignalFilter querySignalFilter;
   protected String librariesJoined = "";
   protected RTTolerance rtTolerance;
   protected RITolerance riTolerance;
@@ -126,6 +131,7 @@ public class RowsSpectralMatchTask extends AbstractTask {
     this.parameters = singleSpectrumParam.toSearchParameters(scan);
     this.scan = scan;
     this.rows = null;
+    this.querySignalFilter = null;
 
     mzToleranceSpectra = parameters.getValue(SpectralLibrarySearchParameters.mzTolerance);
     msLevelFilter = MsLevelFilter.of(scan.getMSLevel());
@@ -181,10 +187,20 @@ public class RowsSpectralMatchTask extends AbstractTask {
 
   public RowsSpectralMatchTask(ParameterSet parameters, @NotNull List<FeatureListRow> rows,
       @NotNull Instant moduleCallDate) {
+    this(parameters, rows, moduleCallDate, null);
+  }
+
+  /**
+   * @param querySignalFilter filters the query signals before matching, e.g., to the most intense
+   *                          ones; null to match the whole mass list
+   */
+  public RowsSpectralMatchTask(ParameterSet parameters, @NotNull List<FeatureListRow> rows,
+      @NotNull Instant moduleCallDate, @Nullable SpectralSignalFilter querySignalFilter) {
     super(null, moduleCallDate); // no new data stored -> null
     this.parameters = parameters;
     this.rows = rows;
     this.scan = null;
+    this.querySignalFilter = querySignalFilter;
     singleScanPrecursorMZ = null;
 
     mzToleranceSpectra = parameters.getValue(SpectralLibrarySearchParameters.mzTolerance);
@@ -698,6 +714,14 @@ public class RowsSpectralMatchTask extends AbstractTask {
     if (!msLevelFilter.isMs1Only() && removePrecursor && precursorMz != null) {
       // remove from both spectra
       dps = removePrecursor(dps, precursorMz);
+    }
+    if (querySignalFilter != null) {
+      // MS1 spectra have no precursor to remove
+      final DataPoint[] filtered = querySignalFilter.applyFilterAndSortByIntensity(dps,
+          msLevelFilter.isMs1Only() ? null : precursorMz);
+      dps = filtered == null ? new DataPoint[0] : filtered;
+      // back to the m/z order of the mass list
+      Arrays.sort(dps, DataPointSorter.DEFAULT_MZ_ASCENDING);
     }
     return dps;
   }
