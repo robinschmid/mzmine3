@@ -61,6 +61,8 @@ import io.github.mzmine.modules.io.import_rawdata_all.AllSpectralDataImportModul
 import io.github.mzmine.modules.io.import_rawdata_all.AllSpectralDataImportParameters;
 import io.github.mzmine.modules.io.projectload.ProjectLoadModule;
 import io.github.mzmine.modules.tools.batchwizard.io.WizardSequenceIOUtils;
+import io.github.mzmine.modules.tools.mzatlas_databases.MzatlasArchive;
+import io.github.mzmine.modules.tools.mzatlas_databases.MzatlasArchiveInstallDialog;
 import io.github.mzmine.modules.visualization.projectmetadata.table.columns.MetadataColumn;
 import io.github.mzmine.parameters.ParameterSet;
 import io.github.mzmine.parameters.parametertypes.WindowSettings;
@@ -390,6 +392,7 @@ public class MZmineGUI implements MZmineDesktop, JavaFxDesktop {
     Dragboard dragboard = event.getDragboard();
     boolean hasFileDropped = false;
     File lastBatchFile = null;
+    final List<File> mzatlasArchives = new ArrayList<>();
     if (dragboard.hasFiles()) {
       hasFileDropped = true;
 
@@ -446,6 +449,9 @@ public class MZmineGUI implements MZmineDesktop, JavaFxDesktop {
         if (selectedFile.getName().trim().toLowerCase().endsWith("mzbatch")) {
           lastBatchFile = selectedFile;
         }
+        if (MzatlasArchive.isArchive(selectedFile)) {
+          mzatlasArchives.add(selectedFile);
+        }
       }
 
 //      if (lastBatchFile != null) {
@@ -489,6 +495,10 @@ public class MZmineGUI implements MZmineDesktop, JavaFxDesktop {
     // load last batch file - only one
     if (lastBatchFile != null) {
       BatchModeParameters.showSetupDialogLoadFile(lastBatchFile);
+    }
+    // mzatlas database archives open their install dialog
+    if (!mzatlasArchives.isEmpty()) {
+      FxThread.runLater(() -> MzatlasArchiveInstallDialog.show(mzatlasArchives));
     }
   }
 
