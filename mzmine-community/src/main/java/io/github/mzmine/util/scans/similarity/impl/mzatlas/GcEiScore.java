@@ -34,18 +34,18 @@ public record GcEiScore(float cosine, int matched, float explainedQuery, float e
   }
 
   /**
-   * NIST's identity match factor (0-999): the composite at nominal mass, else the squared cosine
-   * ({@code Match.match_factor_999}).
+   * NIST's identity match factor on the cosine's 0-1 scale (NIST MS Search shows it times 999):
+   * the composite at nominal mass, else the squared cosine ({@code Match.match_factor}).
    */
-  public int matchFactor() {
-    return nominal ? scale999(composite) : scale999((double) cosine * cosine);
+  public float matchFactor() {
+    return Math.min(1f, nominal ? composite : cosine * cosine);
   }
 
   /**
-   * The reverse match factor (0-999) ({@code Match.reverse_match_factor_999}).
+   * The reverse match factor (0-1) ({@code Match.reverse_match_factor}).
    */
-  public int reverseMatchFactor() {
-    return nominal ? scale999(reverseComposite) : scale999((double) reverse * reverse);
+  public float reverseMatchFactor() {
+    return Math.min(1f, nominal ? reverseComposite : reverse * reverse);
   }
 
   /**
@@ -55,13 +55,5 @@ public record GcEiScore(float cosine, int matched, float explainedQuery, float e
   public float rankScore() {
     return Math.max(0f,
         RANK_COMPOSITE_WEIGHT * composite + RANK_EXPLAINED_LIBRARY_WEIGHT * explainedLibrary);
-  }
-
-  /**
-   * A similarity in [0, 1] on NIST's 0-999 scale, capped at 999.
-   */
-  static int scale999(final double similarity) {
-    final double scaled = Math.round(999d * similarity);
-    return (int) Math.max(0d, Math.min(999d, scaled));
   }
 }

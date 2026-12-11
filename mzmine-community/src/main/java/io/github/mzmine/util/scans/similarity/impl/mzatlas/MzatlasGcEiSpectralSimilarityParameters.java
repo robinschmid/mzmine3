@@ -2,7 +2,8 @@ package io.github.mzmine.util.scans.similarity.impl.mzatlas;
 
 import io.github.mzmine.parameters.impl.SimpleParameterSet;
 import io.github.mzmine.parameters.parametertypes.ComboParameter;
-import io.github.mzmine.parameters.parametertypes.IntegerParameter;
+import io.github.mzmine.parameters.parametertypes.DoubleParameter;
+import java.text.DecimalFormat;
 
 /**
  * Parameters of {@link MzatlasGcEiSpectralSimilarity}: the settings of an mzatlas GC-EI identity
@@ -11,9 +12,9 @@ import io.github.mzmine.parameters.parametertypes.IntegerParameter;
 public class MzatlasGcEiSpectralSimilarityParameters extends SimpleParameterSet {
 
   /**
-   * NIST's default identity threshold.
+   * The default minimum similarity, as for MS2 identity.
    */
-  public static final int DEFAULT_MIN_MATCH_FACTOR = 750;
+  public static final double DEFAULT_MIN_SIMILARITY = 0.7;
 
   // decision: no "detect" choice; only callers that see the data (the unified spectral library
   // search) resolve GcEiMassResolution.DETECT and pass the result here
@@ -26,14 +27,14 @@ public class MzatlasGcEiSpectralSimilarityParameters extends SimpleParameterSet 
       new GcEiMassResolution[]{GcEiMassResolution.NOMINAL, GcEiMassResolution.HIGH_RESOLUTION},
       GcEiMassResolution.NOMINAL);
 
-  public static final IntegerParameter minMatchFactor = new IntegerParameter(
-      "Minimum match factor", """
-      Minimum identity match factor (0-999) of a reported match, as NIST MS Search reports it: \
-      at nominal mass the composite, at high resolution the squared cosine, times 999. Default is \
-      NIST's 750. The score is the match factor / 1000, as for mzatlas GC-EI matches.""",
-      DEFAULT_MIN_MATCH_FACTOR, 0, 999);
+  public static final DoubleParameter minSimilarity = new DoubleParameter(
+      "Minimum similarity", """
+      Minimum similarity (0-1) of a reported match. The similarity is the identity match factor: \
+      at nominal mass the composite of the cosine and the agreement of neighboring signal ratios, \
+      at high resolution the squared cosine.""", new DecimalFormat("0.00"),
+      DEFAULT_MIN_SIMILARITY, 0d, 1d);
 
   public MzatlasGcEiSpectralSimilarityParameters() {
-    super(resolution, minMatchFactor);
+    super(resolution, minSimilarity);
   }
 }

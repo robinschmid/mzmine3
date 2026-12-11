@@ -23,9 +23,9 @@ import org.jetbrains.annotations.Nullable;
  *   <li>at nominal mass both spectra are summed to integer m/z; signals below the query file's
  *   scan start are left out of both spectra and their norms, when the caller knows it;</li>
  *   <li>signals are weighted {@code m/z × √intensity} and aligned one to one, best pair first;</li>
- *   <li>a match needs the minimum matched signals and the match factor: at nominal mass NIST's
- *   composite, at high resolution the squared cosine, times 999;</li>
- *   <li>the score is the match factor / 1000, as mzmine scores mzatlas GC-EI matches.</li>
+ *   <li>a match needs the minimum matched signals and the match factor on the cosine's 0-1
+ *   scale: at nominal mass NIST's composite, at high resolution the squared cosine;</li>
+ *   <li>the score is the match factor, as mzatlas scores GC-EI matches.</li>
  * </ul>
  * The query is scored as given: the caller filters its signals as it filters queries sent to
  * mzatlas (the query signal filter of {@code RowsSpectralMatchTask}).
@@ -49,7 +49,7 @@ public class MzatlasGcEiSpectralSimilarity extends SpectralSimilarityFunction {
   static final int CANDIDATE_MIN_SHARED = 3;
 
   private final GcEiMassResolution resolution;
-  private final int minMatchFactor;
+  private final double minSimilarity;
   private final boolean useIndex;
   private final ThreadLocal<Pairwise> pairwise;
 
@@ -57,27 +57,27 @@ public class MzatlasGcEiSpectralSimilarity extends SpectralSimilarityFunction {
    * required default constructor in module for initial instance in config
    */
   public MzatlasGcEiSpectralSimilarity() {
-    this(GcEiMassResolution.NOMINAL, MzatlasGcEiSpectralSimilarityParameters.DEFAULT_MIN_MATCH_FACTOR,
+    this(GcEiMassResolution.NOMINAL, MzatlasGcEiSpectralSimilarityParameters.DEFAULT_MIN_SIMILARITY,
         true);
   }
 
   public MzatlasGcEiSpectralSimilarity(@NotNull final ParameterSet parameters) {
     this(parameters.getValue(MzatlasGcEiSpectralSimilarityParameters.resolution),
-        parameters.getValue(MzatlasGcEiSpectralSimilarityParameters.minMatchFactor), true);
+        parameters.getValue(MzatlasGcEiSpectralSimilarityParameters.minSimilarity), true);
   }
 
   /**
    * @param resolution     {@link GcEiMassResolution#NOMINAL} or
    *                       {@link GcEiMassResolution#HIGH_RESOLUTION}; callers resolve
    *                       {@link GcEiMassResolution#DETECT} first
-   * @param minMatchFactor the minimum match factor (0-999)
+   * @param minSimilarity  the minimum similarity (0-1) that the score, the match factor, must reach
    * @param useIndex       whether a library search at nominal mass generates candidates with the
    *                       index; otherwise it scores every library spectrum
    */
   MzatlasGcEiSpectralSimilarity(@NotNull final GcEiMassResolution resolution,
-      final int minMatchFactor, final boolean useIndex) {
+      final double minSimilarity, final boolean useIndex) {
     this.resolution = resolution;
-    this.minMatchFactor = minMatchFactor;
+    this.minSimilarity = minSimilarity;
     this.useIndex = useIndex;
     final boolean nominal = isNominal();
     pairwise = ThreadLocal.withInitial(() -> new Pairwise(new GcEiScorer(nominal)));
@@ -156,7 +156,8 @@ public class MzatlasGcEiSpectralSimilarity extends SpectralSimilarityFunction {
 
   boolean accepted(@NotNull final GcEiScore score, final int minMatch) {
     return score.matched() >= minMatch && score.cosine() > 0f && !Float.isNaN(score.cosine())
-        && score.matchFactor() >= minMatchFactor;
+        // in float, as the engine compares its f32 match score with the f32 threshold mzmine sends
+        && score.matchFactor() >= (float) minSimilarity;
   }
 
   /**
@@ -171,7 +172,7 @@ public class MzatlasGcEiSpectralSimilarity extends SpectralSimilarityFunction {
     for (int k = 0; k < pairs[0].length; k++) {
       aligned.add(new DataPoint[]{libraryPeaks[pairs[1][k]], queryPeaks[pairs[0][k]]});
     }
-    return new SpectralSimilarity(NAME, score.matchFactor() / 1000d, score.matched(),
+    return new SpectralSimilarity(NAME, score.matchFactor(), score.matched(),
         score.explainedLibrary(), libraryPeaks, queryPeaks, aligned);
   }
 
@@ -195,7 +196,7 @@ public class MzatlasGcEiSpectralSimilarity extends SpectralSimilarityFunction {
 
   @Override
   public String toString() {
-    return NAME + " (" + resolution + ", MF >= " + minMatchFactor + ", index " + useIndex + ")";
+    return NAME + " (" + resolution + ", similarity >= " + minSimilarity + ", index " + useIndex + ")";
   }
 
   /**

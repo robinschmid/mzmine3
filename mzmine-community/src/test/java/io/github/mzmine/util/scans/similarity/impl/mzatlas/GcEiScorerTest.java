@@ -41,6 +41,13 @@ class GcEiScorerTest {
     return scorer.score(query, mz, intensity, mz.length, 40, true);
   }
 
+  /**
+   * A match factor on NIST's 0-999 scale, as the engine's NIST cross-checks report it.
+   */
+  private static int nistScale(final float matchFactor) {
+    return Math.round(999f * matchFactor);
+  }
+
   @Test
   void scoresAsTheEngine() {
     final GcEiScorer scorer = new GcEiScorer(true);
@@ -50,8 +57,8 @@ class GcEiScorerTest {
     final GcEiScore s0 = score(scorer, query, LIB0_MZ, LIB0_INTENSITY);
     Assertions.assertEquals(0.99064124f, s0.cosine());
     Assertions.assertEquals(0.94544053f, s0.composite());
-    Assertions.assertEquals(944, s0.matchFactor());
-    Assertions.assertEquals(944, s0.reverseMatchFactor());
+    Assertions.assertEquals(944, nistScale(s0.matchFactor()));
+    Assertions.assertEquals(944, nistScale(s0.reverseMatchFactor()));
     Assertions.assertEquals(10, s0.matched());
     Assertions.assertEquals(0.9592252f, s0.explainedLibrary());
     Assertions.assertEquals(0.94647443f, s0.rankScore());
@@ -59,8 +66,8 @@ class GcEiScorerTest {
     final GcEiScore s3 = score(scorer, query, LIB3_MZ, LIB3_INTENSITY);
     Assertions.assertEquals(0.96003914f, s3.cosine());
     Assertions.assertEquals(0.93190086f, s3.composite());
-    Assertions.assertEquals(931, s3.matchFactor());
-    Assertions.assertEquals(972, s3.reverseMatchFactor());
+    Assertions.assertEquals(931, nistScale(s3.matchFactor()));
+    Assertions.assertEquals(972, nistScale(s3.reverseMatchFactor()));
     Assertions.assertEquals(8, s3.matched());
     Assertions.assertEquals(1f, s3.explainedLibrary());
     Assertions.assertEquals(0.9370083f, s3.rankScore());
@@ -68,8 +75,8 @@ class GcEiScorerTest {
     final GcEiScore s2 = score(scorer, query, LIB2_MZ, LIB2_INTENSITY);
     Assertions.assertEquals(0.43419704f, s2.cosine());
     Assertions.assertEquals(0.3853159f, s2.composite());
-    Assertions.assertEquals(385, s2.matchFactor());
-    Assertions.assertEquals(451, s2.reverseMatchFactor());
+    Assertions.assertEquals(385, nistScale(s2.matchFactor()));
+    Assertions.assertEquals(451, nistScale(s2.reverseMatchFactor()));
     Assertions.assertEquals(8, s2.matched());
     Assertions.assertEquals(0.5412037f, s2.explainedLibrary());
     Assertions.assertEquals(0.3970075f, s2.rankScore());
@@ -85,7 +92,7 @@ class GcEiScorerTest {
     scorer.prepareQuery(LIB2_MZ, LIB2_INTENSITY, LIB2_MZ.length, 0, HALF_DA, query);
     final GcEiScore score = score(scorer, query, LIB2_MZ, LIB2_INTENSITY);
     Assertions.assertEquals(1f, score.cosine(), 1e-6f);
-    Assertions.assertEquals(999, score.matchFactor());
+    Assertions.assertEquals(1f, score.matchFactor(), 1e-6f);
     Assertions.assertEquals(LIB2_MZ.length, score.matched());
     Assertions.assertEquals(1f, score.explainedLibrary(), 1e-6f);
   }
@@ -115,7 +122,7 @@ class GcEiScorerTest {
     Assertions.assertEquals(LIB3_MZ.length, score.matched());
     Assertions.assertEquals(1f, score.cosine(), 1e-6f);
     // at accurate mass the match factor is the squared cosine
-    Assertions.assertEquals(999, score.matchFactor());
+    Assertions.assertEquals(1f, score.matchFactor(), 1e-6f);
     Assertions.assertTrue(!score.nominal());
   }
 }
