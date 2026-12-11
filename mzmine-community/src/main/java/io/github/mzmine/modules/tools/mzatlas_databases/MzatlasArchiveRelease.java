@@ -7,25 +7,28 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * One database release inside a {@code .mzatlas} archive ({@link MzatlasArchive}).
+ * The database release of an mzatlas database file ({@link MzatlasArchive}).
  *
- * @param archive          the archive file
+ * @param archive          the dropped file, a {@code .mzatlas} or {@code .mzatlas.zip} file
  * @param manifest         the release manifest
- * @param manifestEntry    the zip entry name of the manifest
- * @param componentEntries the zip entry name of each component, by its path in the manifest
+ * @param manifestEntry    the entry name of the manifest in the {@code .mzatlas} file
+ * @param componentEntries the entry name of each file in the {@code .mzatlas} file, by its path in
+ *                         the manifest
+ * @param compressedEntry  the entry of a {@code .mzatlas.zip} file that holds the {@code .mzatlas}
+ *                         file, or {@code null} if {@code archive} is the {@code .mzatlas} file
  * @param date             when the release was last updated, as its manifest states; for older
  *                         releases without that, the time of the manifest entry
- * @param sizeBytes        the installed size: the manifest and every component, uncompressed
+ * @param sizeBytes        the installed size: the size of the {@code .mzatlas} file
  * @param problem          why the release cannot be installed, or {@code null} if it can
  */
 public record MzatlasArchiveRelease(@NotNull File archive, @NotNull MzatlasReleaseManifest manifest,
                                     @NotNull String manifestEntry,
                                     @NotNull Map<String, String> componentEntries,
-                                    @NotNull Instant date, long sizeBytes,
-                                    @Nullable String problem) {
+                                    @Nullable String compressedEntry, @NotNull Instant date,
+                                    long sizeBytes, @Nullable String problem) {
 
   /**
-   * @return the database id, also the name of the installed release folder
+   * @return the database id, also the name of the installed {@code <database_id>.mzatlas} file
    */
   public @NotNull String databaseId() {
     return manifest.databaseId();
@@ -43,5 +46,12 @@ public record MzatlasArchiveRelease(@NotNull File archive, @NotNull MzatlasRelea
    */
   public boolean isInstallable() {
     return problem == null;
+  }
+
+  /**
+   * @return true if installing unpacks a {@code .mzatlas.zip} file
+   */
+  public boolean isCompressed() {
+    return compressedEntry != null;
   }
 }

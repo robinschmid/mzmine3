@@ -39,7 +39,7 @@ import org.jetbrains.annotations.Nullable;
 /**
  * The mzatlas database manager. Its parameters, the database folders and engine settings
  * ({@link MzatlasDatabasesParameters}), are kept with mzmine's configuration, so mzmine community
- * reads and extends them, for example when a dropped {@code .mzatlas} archive is installed
+ * reads and extends them, for example when a dropped mzatlas database file is installed
  * ({@link MzatlasArchiveInstallDialog}). The manager itself, a tab of mzmine pro, and the engine
  * actions are supplied by {@link MzatlasDatabasesHooks}.
  */

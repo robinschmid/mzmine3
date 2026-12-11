@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
 import org.jetbrains.annotations.NotNull;
 
 /**
- * Installs the releases selected in the archive install dialog into one database folder
+ * Installs the releases selected in the install dialog into one database folder
  * ({@link MzatlasArchiveInstaller}), one release after the other, between the
  * {@link MzatlasDatabasesHooks}. A release that fails does not stop the others.
  */

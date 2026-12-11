@@ -58,9 +58,10 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * The dialog that opens when {@code .mzatlas} archives are dropped on mzmine: it lists every
- * database release of the archives with its date, size, and how it relates to the release
- * installed in the configured database folders ({@link MzatlasDatabasesParameters}), all selected
+ * The dialog that opens when mzatlas database files ({@code .mzatlas}, or the compressed
+ * {@code .mzatlas.zip} download) are dropped on mzmine: it lists the database release of each
+ * file with its date, installed size, and how it relates to the release installed in the configured
+ * database folders ({@link MzatlasDatabasesParameters}), all selected
  * at first. The selected releases are installed into one of the configured folders, or into a new
  * folder that is added to them, by a {@link MzatlasArchiveInstallTask}.
  */
@@ -98,19 +99,19 @@ public final class MzatlasArchiveInstallDialog {
   }
 
   /**
-   * Read the dropped archives and show the dialog, or an error if none holds a database. Call on
-   * the JavaFX thread.
+   * Read the dropped files and show the dialog, or an error if none holds a database. Call on the
+   * JavaFX thread.
    *
-   * @param archives the {@code .mzatlas} files
+   * @param archives the {@code .mzatlas} and {@code .mzatlas.zip} files
    */
   public static void show(@NotNull List<File> archives) {
     final List<MzatlasArchiveRelease> releases = new ArrayList<>();
     final List<String> errors = new ArrayList<>();
     for (final File archive : archives) {
       try {
-        releases.addAll(MzatlasArchive.read(archive));
+        releases.add(MzatlasArchive.read(archive));
       } catch (IOException e) {
-        logger.log(Level.WARNING, "cannot read the mzatlas archive " + archive, e);
+        logger.log(Level.WARNING, "cannot read the mzatlas database file " + archive, e);
         errors.add(archive.getName() + ": " + e.getMessage());
       }
     }
@@ -197,7 +198,7 @@ public final class MzatlasArchiveInstallDialog {
       }
     });
 
-    // decision: preferred widths fit typical ids, versions, dates, and archive names; the
+    // decision: preferred widths fit typical ids, versions, dates, and file names; the
     // installed version with its folder path takes the rest
     final TableColumn<MzatlasArchiveInstallRow, String> database = textColumn("Database", 90, 140,
         row -> row.release().databaseId());
@@ -217,7 +218,7 @@ public final class MzatlasArchiveInstallDialog {
     status.setCellFactory(_ -> new StatusCell());
     final TableColumn<MzatlasArchiveInstallRow, String> installed = textColumn(
         "Installed version", 200, 300, MzatlasArchiveInstallRow::installedText);
-    final TableColumn<MzatlasArchiveInstallRow, String> archive = textColumn("Archive", 100, 170,
+    final TableColumn<MzatlasArchiveInstallRow, String> archive = textColumn("File", 100, 170,
         row -> row.release().archive().getName());
 
     table.getColumns().setAll(List.of(select, database, version, date, size, status, installed,

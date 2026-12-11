@@ -8,20 +8,22 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.jetbrains.annotations.NotNull;
 
 /**
- * A release installed in a database folder: a subfolder holding a {@code manifest.json}.
+ * A release installed in a database folder: a {@code .mzatlas} file, or a subfolder holding a
+ * {@code manifest.json}.
  *
  * @param folder   the database folder
+ * @param path     the {@code .mzatlas} file or the release folder
  * @param manifest the installed manifest
  * @param date     when the release was last updated, as its manifest states; for older releases
- *                 without that, the time of the manifest file, which the archive install keeps
- *                 from the archive
+ *                 without that, the time of the manifest
  */
-public record MzatlasInstalledRelease(@NotNull File folder,
+public record MzatlasInstalledRelease(@NotNull File folder, @NotNull Path path,
                                       @NotNull MzatlasReleaseManifest manifest,
                                       @NotNull Instant date) {
 
@@ -43,10 +45,10 @@ public record MzatlasInstalledRelease(@NotNull File folder,
 
   /**
    * Find the releases installed in database folders. Folders that do not exist and unreadable
-   * manifests are skipped.
+   * releases are skipped.
    *
    * @param folders the database folders, in the order the engine scans them
-   * @return the releases, by folder in the given order, by id within a folder
+   * @return the releases, by folder in the given order, by path within a folder
    */
   public static @NotNull List<MzatlasInstalledRelease> scan(@NotNull List<File> folders) {
     final List<MzatlasInstalledRelease> releases = new ArrayList<>();
@@ -54,30 +56,45 @@ public record MzatlasInstalledRelease(@NotNull File folder,
       if (!folder.isDirectory()) {
         continue;
       }
-      final List<Path> manifests = new ArrayList<>();
+      final List<Path> candidates = new ArrayList<>();
       try (DirectoryStream<Path> children = Files.newDirectoryStream(folder.toPath())) {
         for (final Path child : children) {
-          final Path manifest = child.resolve(MzatlasReleaseManifest.FILE_NAME);
-          if (Files.isRegularFile(manifest)) {
-            manifests.add(manifest);
+          if (Files.isRegularFile(child.resolve(MzatlasReleaseManifest.FILE_NAME))
+              || isArchiveFile(child)) {
+            candidates.add(child);
           }
         }
       } catch (IOException e) {
         logger.log(Level.WARNING, "cannot list the mzatlas database folder " + folder, e);
         continue;
       }
-      manifests.sort(null);
-      for (final Path manifest : manifests) {
+      candidates.sort(null);
+      for (final Path candidate : candidates) {
         try {
-          final MzatlasReleaseManifest parsed = MzatlasReleaseManifest.parse(
-              Files.readAllBytes(manifest));
-          releases.add(new MzatlasInstalledRelease(folder, parsed,
-              parsed.updatedAtOr(Files.getLastModifiedTime(manifest).toInstant())));
+          releases.add(read(folder, candidate));
         } catch (IOException e) {
-          logger.log(Level.WARNING, "skipping the unreadable mzatlas manifest " + manifest, e);
+          logger.log(Level.WARNING, "skipping the unreadable mzatlas release " + candidate, e);
         }
       }
     }
     return releases;
+  }
+
+  private static boolean isArchiveFile(@NotNull Path path) {
+    return path.getFileName().toString().toLowerCase(Locale.ROOT)
+        .endsWith("." + MzatlasArchive.EXTENSION) && Files.isRegularFile(path);
+  }
+
+  private static @NotNull MzatlasInstalledRelease read(@NotNull File folder, @NotNull Path path)
+      throws IOException {
+    if (isArchiveFile(path)) {
+      final MzatlasArchiveRelease release = MzatlasArchive.readArchive(path.toFile());
+      return new MzatlasInstalledRelease(folder, path, release.manifest(), release.date());
+    }
+    final Path manifest = path.resolve(MzatlasReleaseManifest.FILE_NAME);
+    final MzatlasReleaseManifest parsed = MzatlasReleaseManifest.parse(
+        Files.readAllBytes(manifest));
+    return new MzatlasInstalledRelease(folder, path, parsed,
+        parsed.updatedAtOr(Files.getLastModifiedTime(manifest).toInstant()));
   }
 }

@@ -407,6 +407,11 @@ public class MZmineGUI implements MZmineDesktop, JavaFxDesktop {
       lastBatchFile = null;
 
       for (File selectedFile : dragboard.getFiles()) {
+        // mzatlas database files open their install dialog; a .mzatlas.zip is no raw data file
+        if (MzatlasArchive.isArchive(selectedFile)) {
+          mzatlasArchives.add(selectedFile);
+          continue;
+        }
         final String extension = FilenameUtils.getExtension(selectedFile.getName()).toLowerCase();
         final boolean isRawDataFile = rawExtensions.contains(extension);
         final boolean isLibraryFile = libraryExtensions.contains(extension);
@@ -448,9 +453,6 @@ public class MZmineGUI implements MZmineDesktop, JavaFxDesktop {
 
         if (selectedFile.getName().trim().toLowerCase().endsWith("mzbatch")) {
           lastBatchFile = selectedFile;
-        }
-        if (MzatlasArchive.isArchive(selectedFile)) {
-          mzatlasArchives.add(selectedFile);
         }
       }
 

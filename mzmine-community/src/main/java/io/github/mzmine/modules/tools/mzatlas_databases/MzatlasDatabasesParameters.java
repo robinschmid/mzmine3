@@ -41,7 +41,7 @@ import org.jetbrains.annotations.NotNull;
  * mzatlas engine scans for databases, its search memory, and how long it stays loaded. The engine
  * reads them when it starts. They are edited in the
  * database manager, so running the module opens it without a dialog; installing a dropped
- * {@code .mzatlas} archive into a new folder adds it ({@link #addDirectory(File)}).
+ * mzatlas database file into a new folder adds it ({@link #addDirectory(File)}).
  */
 public class MzatlasDatabasesParameters extends CurrentProjectNoDialogParameterSet {
 

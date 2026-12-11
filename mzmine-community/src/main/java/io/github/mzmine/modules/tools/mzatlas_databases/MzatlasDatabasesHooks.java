@@ -6,9 +6,9 @@ import org.jetbrains.annotations.NotNull;
 
 /**
  * Extension points of the database manager: the manager view and the actions around an install of
- * {@code .mzatlas} archives, registered with
+ * mzatlas database files, registered with
  * {@link MzatlasDatabasesModule#setHooks(MzatlasDatabasesHooks)}. Without a registration every
- * method does nothing, and archives are still extracted into the chosen folder.
+ * method does nothing, and the files are still installed into the chosen folder.
  */
 public interface MzatlasDatabasesHooks {
 

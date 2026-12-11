@@ -6,14 +6,18 @@ import java.io.OutputStream;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.FileTime;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
@@ -26,13 +30,15 @@ import java.util.zip.ZipFile;
 import org.jetbrains.annotations.NotNull;
 
 /**
- * Installs releases from {@code .mzatlas} archives into a database folder, as
- * {@code <folder>/<database_id>/}: every file is extracted into a fresh directory under
- * {@code <folder>/.staging/} and checked against the SHA-256 in the manifest, and the manifest is
- * written last. Then a release of the same id is moved into {@code .backup/} and the staged release
- * is renamed into place; on failure the previous release is restored. {@code .staging/} and
- * {@code .backup/} hold no manifest at their top level, so they are never listed as releases.
- * Whatever holds the files of the replaced release open must release them first
+ * Installs the release of an mzatlas database file into a database folder as
+ * {@code <folder>/<database_id>.mzatlas}. A {@code .mzatlas} file is copied and a
+ * {@code .mzatlas.zip} file unpacked into {@code <folder>/.staging/}; the copy must hold the
+ * release that was read from the dropped file, and every file in it must match the SHA-256 in the
+ * manifest. Then every release of the same database in the folder (a {@code .mzatlas} file or a
+ * release folder) is moved into {@code .backup/} and the copy is renamed into place; on failure the
+ * previous releases are restored. {@code .staging/} and {@code .backup/} are folders without a
+ * manifest, and a staged copy does not end in {@code .mzatlas}, so neither is listed as a release.
+ * Whatever holds the files of a replaced release open must release them first
  * ({@link MzatlasDatabasesHooks#beforeInstall}).
  */
 public final class MzatlasArchiveInstaller {
@@ -56,12 +62,13 @@ public final class MzatlasArchiveInstaller {
   }
 
   /**
-   * Install one release into a database folder, replacing a release of the same id there.
+   * Install one release into a database folder, replacing the releases of the same database
+   * there.
    *
    * @param release  the release to install
    * @param folder   the database folder; it must exist
    * @param progress receives a description and the progress of this release in {@code [0, 1]}
-   * @param canceled polled while extracting; when true the install stops and cleans up
+   * @param canceled polled while copying and checking; when true the install stops and cleans up
    * @throws IOException           if the release cannot be installed; the folder is as before
    * @throws CancellationException if {@code canceled} turned true; the folder is as before
    */
@@ -78,12 +85,19 @@ public final class MzatlasArchiveInstaller {
     checkFreeSpace(folder, release.sizeBytes());
 
     final Path stagingRoot = folder.resolve(STAGING_DIR);
-    final Path staging = stagingRoot.resolve(id + "-" + UUID.randomUUID());
-    try (ZipFile zip = new ZipFile(release.archive())) {
-      Files.createDirectories(staging);
-      extract(zip, release, staging, progress, canceled);
+    final Path staging = stagingRoot.resolve(id + "-" + UUID.randomUUID() + ".partial");
+    // copying and checking each read the whole file
+    final Steps steps = new Steps(id, 2d * Math.max(1, release.sizeBytes()), progress, canceled);
+    try {
+      Files.createDirectories(stagingRoot);
+      copy(release, staging, steps);
+      check(release, staging, steps);
     } catch (IOException | RuntimeException e) {
-      deleteTree(staging);
+      try {
+        Files.deleteIfExists(staging);
+      } catch (IOException cleanup) {
+        e.addSuppressed(cleanup);
+      }
       deleteIfEmpty(stagingRoot);
       throw e;
     }
@@ -93,6 +107,15 @@ public final class MzatlasArchiveInstaller {
     deleteIfEmpty(stagingRoot);
     logger.info(() -> "installed mzatlas database " + id + " " + release.databaseVersion()
         + " from " + release.archive() + " into " + folder);
+  }
+
+  /**
+   * @param folder a database folder
+   * @param id     a database id
+   * @return where a release of {@code id} is installed in {@code folder}
+   */
+  public static @NotNull Path installedPath(@NotNull Path folder, @NotNull String id) {
+    return folder.resolve(id + "." + MzatlasArchive.EXTENSION);
   }
 
   private static void checkFreeSpace(@NotNull Path folder, long sizeBytes) throws IOException {
@@ -106,84 +129,127 @@ public final class MzatlasArchiveInstaller {
   }
 
   /**
-   * Extract every component, checking its SHA-256, then the manifest. Files keep the times of
-   * their entries, so the installed manifest keeps the release date.
+   * Copy the {@code .mzatlas} file, or unpack it from its {@code .mzatlas.zip} file, to
+   * {@code target}.
    */
-  private static void extract(@NotNull ZipFile zip, @NotNull MzatlasArchiveRelease release,
-      @NotNull Path staging, @NotNull ObjDoubleConsumer<String> progress,
-      @NotNull BooleanSupplier canceled) throws IOException {
-    final String id = release.databaseId();
-    final double total = Math.max(1, release.sizeBytes());
-    final byte[] buffer = new byte[BUFFER];
-    final MessageDigest sha256 = sha256();
-    long done = 0;
-    for (final MzatlasReleaseManifest.Component component : release.manifest().components()) {
-      final String entryName = release.componentEntries().get(component.path());
-      if (entryName == null) {
-        throw new IOException(release.archive().getName() + " lacks " + component.path());
+  private static void copy(@NotNull MzatlasArchiveRelease release, @NotNull Path target,
+      @NotNull Steps steps) throws IOException {
+    final String compressedEntry = release.compressedEntry();
+    if (compressedEntry == null) {
+      try (InputStream in = Files.newInputStream(release.archive().toPath())) {
+        transfer(in, target, "Copying", steps);
       }
-      final ZipEntry entry = entry(zip, entryName);
-      final Path target = inside(staging, component.path());
-      Files.createDirectories(target.getParent());
-      progress.accept("Extracting " + id + ": " + component.path(), done / total);
-      sha256.reset();
-      try (InputStream in = zip.getInputStream(entry); OutputStream out = Files.newOutputStream(
-          target)) {
-        int read;
-        while ((read = in.read(buffer)) >= 0) {
-          if (canceled.getAsBoolean()) {
-            throw new CancellationException("canceled");
-          }
-          out.write(buffer, 0, read);
-          sha256.update(buffer, 0, read);
-          done += read;
-          progress.accept("Extracting " + id + ": " + component.path(), done / total);
-        }
+    } else {
+      try (ZipFile zip = new ZipFile(release.archive()); InputStream in = zip.getInputStream(
+          entry(zip, compressedEntry))) {
+        transfer(in, target, "Unpacking", steps);
       }
-      if (!HexFormat.of().formatHex(sha256.digest()).equals(component.sha256())) {
-        throw new IOException(
-            component.path() + " in " + release.archive().getName() + " is damaged: its SHA-256"
-                + " differs from the manifest");
-      }
-      setTime(target, entry);
     }
-    final Path manifest = staging.resolve(MzatlasReleaseManifest.FILE_NAME);
-    Files.write(manifest, release.manifest().bytes());
-    setTime(manifest, entry(zip, release.manifestEntry()));
+    if (Files.size(target) != release.sizeBytes()) {
+      throw new IOException(release.archive().getName() + " changed since it was read");
+    }
+  }
+
+  private static void transfer(@NotNull InputStream in, @NotNull Path target,
+      @NotNull String step, @NotNull Steps steps) throws IOException {
+    try (OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
+        StandardOpenOption.WRITE)) {
+      final byte[] buffer = new byte[BUFFER];
+      int read;
+      while ((read = in.read(buffer)) >= 0) {
+        steps.checkCanceled();
+        out.write(buffer, 0, read);
+        steps.advance(step, read);
+      }
+    }
   }
 
   /**
-   * Swap the staged release into place: back up a release of the same id, rename the staging
-   * directory. Restores the previous release on failure.
+   * Check the copy: the release read from the dropped file, installable, and every file matching
+   * its SHA-256 in the manifest.
+   */
+  private static void check(@NotNull MzatlasArchiveRelease release, @NotNull Path copy,
+      @NotNull Steps steps) throws IOException {
+    final String name = release.archive().getName();
+    final MzatlasArchiveRelease copied = MzatlasArchive.readArchive(copy.toFile());
+    if (copied.problem() != null) {
+      throw new IOException(name + ": " + copied.problem());
+    }
+    if (!Arrays.equals(copied.manifest().bytes(), release.manifest().bytes())) {
+      throw new IOException(name + " changed since it was read");
+    }
+    final byte[] buffer = new byte[BUFFER];
+    final MessageDigest sha256 = sha256();
+    try (ZipFile zip = new ZipFile(copy.toFile())) {
+      for (final MzatlasReleaseManifest.Component component : copied.manifest().components()) {
+        final ZipEntry entry = entry(zip, copied.componentEntries().get(component.path()));
+        sha256.reset();
+        try (InputStream in = zip.getInputStream(entry)) {
+          int read;
+          while ((read = in.read(buffer)) >= 0) {
+            steps.checkCanceled();
+            sha256.update(buffer, 0, read);
+            steps.advance("Checking", read);
+          }
+        }
+        if (!HexFormat.of().formatHex(sha256.digest()).equals(component.sha256())) {
+          throw new IOException(
+              component.path() + " in " + name + " is damaged: its SHA-256 differs from the"
+                  + " manifest");
+        }
+      }
+    }
+  }
+
+  /**
+   * Swap the checked copy into place: move every release of the same database in the folder into
+   * a backup, rename the copy. Restores the previous releases on failure.
    */
   private static void activate(@NotNull Path folder, @NotNull String id, @NotNull Path staging)
       throws IOException {
-    final Path releaseDir = folder.resolve(id);
-    Path backup = null;
-    try {
-      if (Files.exists(releaseDir)) {
-        backup = folder.resolve(BACKUP_DIR).resolve(id + "-" + UUID.randomUUID());
-        Files.createDirectories(backup.getParent());
-        move(releaseDir, backup);
+    final Path target = installedPath(folder, id);
+    final List<Path> replaced = new ArrayList<>();
+    for (final MzatlasInstalledRelease present : MzatlasInstalledRelease.scan(
+        List.of(folder.toFile()))) {
+      if (present.databaseId().equals(id)) {
+        replaced.add(present.path());
       }
-      move(staging, releaseDir);
+    }
+    // an unreadable file of that name is replaced as well
+    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !replaced.contains(target)) {
+      replaced.add(target);
+    }
+    final Path backupRoot = folder.resolve(BACKUP_DIR);
+    final Path backup = backupRoot.resolve(id + "-" + UUID.randomUUID());
+    final List<Path> moved = new ArrayList<>();
+    try {
+      for (final Path old : replaced) {
+        Files.createDirectories(backup);
+        move(old, backup.resolve(old.getFileName()));
+        moved.add(old);
+      }
+      move(staging, target);
     } catch (IOException | RuntimeException e) {
-      deleteTree(staging);
-      if (backup != null) {
-        final Path from = backup;
+      try {
+        Files.deleteIfExists(staging);
+      } catch (IOException cleanup) {
+        e.addSuppressed(cleanup);
+      }
+      for (final Path old : moved.reversed()) {
         try {
-          move(from, releaseDir);
+          move(backup.resolve(old.getFileName()), old);
         } catch (IOException | RuntimeException restoreFailure) {
           e.addSuppressed(restoreFailure);
         }
       }
-      deleteIfEmpty(folder.resolve(BACKUP_DIR));
+      deleteIfEmpty(backup);
+      deleteIfEmpty(backupRoot);
       throw e;
     }
-    if (backup != null) {
+    if (!moved.isEmpty()) {
       try {
         deleteTree(backup);
-        deleteIfEmpty(backup.getParent());
+        deleteIfEmpty(backupRoot);
       } catch (IOException e) {
         logger.log(Level.WARNING,
             "could not delete the replaced release of " + id + " in " + backup, e);
@@ -217,19 +283,6 @@ public final class MzatlasArchiveInstaller {
     }
   }
 
-  /**
-   * @return {@code path} resolved inside {@code root}; the manifest checks paths already, this is a
-   * second guard against entries that leave the release
-   */
-  private static @NotNull Path inside(@NotNull Path root, @NotNull String path)
-      throws IOException {
-    final Path target = root.resolve(path).normalize();
-    if (!target.startsWith(root.normalize()) || target.equals(root.normalize())) {
-      throw new IOException("unsafe component path " + path);
-    }
-    return target;
-  }
-
   private static @NotNull ZipEntry entry(@NotNull ZipFile zip, @NotNull String name)
       throws IOException {
     final ZipEntry entry = zip.getEntry(name);
@@ -237,13 +290,6 @@ public final class MzatlasArchiveInstaller {
       throw new IOException(zip.getName() + " lacks " + name);
     }
     return entry;
-  }
-
-  private static void setTime(@NotNull Path file, @NotNull ZipEntry entry) throws IOException {
-    final FileTime time = entry.getLastModifiedTime();
-    if (time != null) {
-      Files.setLastModifiedTime(file, time);
-    }
   }
 
   private static @NotNull MessageDigest sha256() {
@@ -273,6 +319,37 @@ public final class MzatlasArchiveInstaller {
       // other installs or leftovers remain
     } catch (IOException e) {
       logger.log(Level.FINE, "could not delete " + directory, e);
+    }
+  }
+
+  /**
+   * Progress over the bytes copied and checked, and the cancel check.
+   */
+  private static final class Steps {
+
+    private final @NotNull String id;
+    private final double total;
+    private final @NotNull ObjDoubleConsumer<String> progress;
+    private final @NotNull BooleanSupplier canceled;
+    private long done;
+
+    private Steps(@NotNull String id, double total, @NotNull ObjDoubleConsumer<String> progress,
+        @NotNull BooleanSupplier canceled) {
+      this.id = id;
+      this.total = total;
+      this.progress = progress;
+      this.canceled = canceled;
+    }
+
+    private void advance(@NotNull String step, long bytes) {
+      done += bytes;
+      progress.accept(step + " " + id, Math.min(1, done / total));
+    }
+
+    private void checkCanceled() {
+      if (canceled.getAsBoolean()) {
+        throw new CancellationException("canceled");
+      }
     }
   }
 }

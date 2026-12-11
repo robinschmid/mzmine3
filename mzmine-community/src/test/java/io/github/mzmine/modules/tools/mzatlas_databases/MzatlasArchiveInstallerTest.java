@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
@@ -36,8 +38,8 @@ class MzatlasArchiveInstallerTest {
   Path root;
 
   /**
-   * The files of a release, by path. The archive entries carry {@code date}; the manifest states
-   * it as the update time unless {@code statesDate} is false, as in older releases.
+   * The files of a release, by path. The entries carry {@code date}; the manifest states it as the
+   * update time unless {@code statesDate} is false, as in older releases.
    */
   private record Release(String id, String version, Map<String, byte[]> files, Instant date,
                          boolean statesDate) {
@@ -71,38 +73,46 @@ class MzatlasArchiveInstallerTest {
           sha(files.get("catalog.mzcat")), sha(files.get("spectra/a.mzspec")),
           sha(files.get("indexes/a.mzidx"))).getBytes(StandardCharsets.UTF_8);
     }
+
+    /**
+     * @return the entries of its {@code .mzatlas} file: the manifest first, under
+     * {@code <id>/}
+     */
+    Map<String, byte[]> entries() {
+      final Map<String, byte[]> entries = new LinkedHashMap<>();
+      entries.put(id + "/manifest.json", manifest());
+      files.forEach((path, bytes) -> entries.put(id + "/" + path, bytes));
+      return entries;
+    }
   }
 
   @Test
   void readsAReleaseWithItsDateAndSize() throws IOException {
     final Release release = Release.of("testdb", "20261210", BUILT, "v1");
-    final File archive = archive("testdb.mzatlas", release, "testdb/");
+    final File archive = archive("testdb.mzatlas", release);
 
-    final List<MzatlasArchiveRelease> releases = MzatlasArchive.read(archive);
-    assertEquals(1, releases.size());
-    final MzatlasArchiveRelease read = releases.getFirst();
+    final MzatlasArchiveRelease read = MzatlasArchive.read(archive);
     assertEquals("testdb", read.databaseId());
     assertEquals("20261210", read.databaseVersion());
     assertEquals(BUILT, read.date());
     assertNull(read.problem());
-    final long size = release.manifest().length + release.files().values().stream()
-        .mapToLong(bytes -> bytes.length).sum();
-    assertEquals(size, read.sizeBytes());
+    assertFalse(read.isCompressed());
+    assertEquals(archive.length(), read.sizeBytes());
     assertTrue(MzatlasArchive.isArchive(archive));
+    assertTrue(MzatlasArchive.isArchive(root.resolve("testdb.MZATLAS.zip").toFile()));
+    assertTrue(MzatlasArchive.isCompressed(root.resolve("testdb.mzatlas.zip").toFile()));
     assertFalse(MzatlasArchive.isArchive(root.resolve("testdb.zip").toFile()));
+    assertFalse(MzatlasArchive.isCompressed(archive));
   }
 
   @Test
   void theUpdateTimeComesFromTheManifest() throws IOException {
     final Release release = Release.of("testdb", "20261210", BUILT, "v1");
-    final Map<String, byte[]> entries = new LinkedHashMap<>();
-    entries.put("testdb/manifest.json", release.manifest());
-    release.files().forEach((path, bytes) -> entries.put("testdb/" + path, bytes));
     final File archive = root.resolve("copied.mzatlas").toFile();
-    // the archive was packed a day after the build
-    zip(archive, entries, BUILT.plusSeconds(86_400));
+    // the file was packed a day after the build
+    stored(archive, release.entries(), BUILT.plusSeconds(86_400));
 
-    final MzatlasArchiveRelease read = MzatlasArchive.read(archive).getFirst();
+    final MzatlasArchiveRelease read = MzatlasArchive.read(archive);
     assertEquals(BUILT, read.manifest().updatedAt());
     assertEquals(BUILT, read.date());
     final Path folder = Files.createDirectories(root.resolve("library"));
@@ -113,10 +123,9 @@ class MzatlasArchiveInstallerTest {
   }
 
   @Test
-  void releasesThatStateNoUpdateTimeUseTheManifestFileTime() throws IOException {
+  void releasesThatStateNoUpdateTimeUseTheManifestEntryTime() throws IOException {
     final Release release = Release.of("testdb", "20261120", BUILT, "v1").withoutStatedDate();
-    final MzatlasArchiveRelease read = MzatlasArchive.read(
-        archive("old.mzatlas", release, "testdb/")).getFirst();
+    final MzatlasArchiveRelease read = MzatlasArchive.read(archive("old.mzatlas", release));
     assertNull(read.manifest().updatedAt());
     assertEquals(BUILT, read.date());
     final Path folder = Files.createDirectories(root.resolve("library"));
@@ -136,174 +145,267 @@ class MzatlasArchiveInstallerTest {
   }
 
   @Test
-  void installsIntoTheFolder() throws IOException {
+  void aFileIsInstalledAsItIs() throws IOException {
     final Release release = Release.of("testdb", "20261210", BUILT, "v1");
-    final File archive = archive("testdb.mzatlas", release, "testdb/");
+    final File archive = archive("downloaded-copy.mzatlas", release);
     final Path folder = Files.createDirectories(root.resolve("library"));
 
     install(archive, folder);
 
-    assertReleaseInstalled(folder, release);
-    try (Stream<Path> files = Files.list(folder)) {
-      assertEquals(List.of(folder.resolve("testdb")), files.toList());
-    }
+    final Path installedFile = folder.resolve("testdb.mzatlas");
+    assertArrayEquals(Files.readAllBytes(archive.toPath()), Files.readAllBytes(installedFile));
+    assertFolderHolds(folder, installedFile);
 
     final List<MzatlasInstalledRelease> installed = MzatlasInstalledRelease.scan(
         List.of(folder.toFile(), root.resolve("unplugged").toFile()));
     assertEquals(1, installed.size());
+    assertEquals(installedFile, installed.getFirst().path());
     assertEquals(BUILT, installed.getFirst().date());
     assertEquals(MzatlasInstallStatus.SAME,
-        MzatlasInstallStatus.of(MzatlasArchive.read(archive).getFirst(), installed.getFirst()));
+        MzatlasInstallStatus.of(MzatlasArchive.read(archive), installed.getFirst()));
   }
 
   @Test
-  void anUpdateReplacesTheRelease() throws IOException {
+  void aCompressedFileIsUnpacked() throws IOException {
+    final Release release = Release.of("testdb", "20261210", BUILT, "v1");
+    final byte[] archive = storedBytes(release.entries(), BUILT);
+    final File download = root.resolve("testdb.mzatlas.zip").toFile();
+    deflated(download, Map.of("testdb.mzatlas", archive), BUILT);
+
+    final MzatlasArchiveRelease read = MzatlasArchive.read(download);
+    assertTrue(read.isCompressed());
+    assertEquals("testdb", read.databaseId());
+    assertEquals(BUILT, read.date());
+    assertEquals(archive.length, read.sizeBytes());
+    assertNull(read.problem());
+
+    final Path folder = Files.createDirectories(root.resolve("library"));
+    install(download, folder);
+    final Path installedFile = folder.resolve("testdb.mzatlas");
+    assertArrayEquals(archive, Files.readAllBytes(installedFile));
+    assertFolderHolds(folder, installedFile);
+  }
+
+  @Test
+  void anUpdateReplacesTheReleaseFolderAndFilesOfTheDatabase() throws IOException {
     final Path folder = Files.createDirectories(root.resolve("library"));
     final Release old = Release.of("testdb", "20261120", BUILT, "v1");
-    install(archive("old.mzatlas", old, "testdb/"), folder);
+    // an older release folder, and an older file under another name
+    final Path oldFolder = Files.createDirectories(folder.resolve("testdb"));
+    for (final Map.Entry<String, byte[]> file : old.files().entrySet()) {
+      Files.createDirectories(oldFolder.resolve(file.getKey()).getParent());
+      Files.write(oldFolder.resolve(file.getKey()), file.getValue());
+    }
+    Files.write(oldFolder.resolve("manifest.json"), old.manifest());
+    stored(folder.resolve("testdb-copy.mzatlas").toFile(), old.entries(), BUILT);
+    final Release other = Release.of("otherdb", "1", BUILT, "other");
+    stored(folder.resolve("otherdb.mzatlas").toFile(), other.entries(), BUILT);
+    assertEquals(3, MzatlasInstalledRelease.scan(List.of(folder.toFile())).size());
 
     final Release update = Release.of("testdb", "20261210", BUILT.plusSeconds(86_400), "v2");
-    final MzatlasArchiveRelease newer = MzatlasArchive.read(
-        archive("new.mzatlas", update, "testdb/")).getFirst();
+    final MzatlasArchiveRelease newer = MzatlasArchive.read(archive("new.mzatlas", update));
     final MzatlasInstalledRelease present = MzatlasInstalledRelease.scan(
-        List.of(folder.toFile())).getFirst();
+        List.of(folder.toFile())).stream().filter(r -> r.databaseId().equals("testdb"))
+        .findFirst().orElseThrow();
+    assertEquals(oldFolder, present.path(), "the folder comes first");
     assertEquals(MzatlasInstallStatus.NEWER, MzatlasInstallStatus.of(newer, present));
 
     MzatlasArchiveInstaller.install(newer, folder, (_, _) -> {
     }, () -> false);
-    assertReleaseInstalled(folder, update);
-    assertFalse(Files.exists(folder.resolve(MzatlasArchiveInstaller.BACKUP_DIR)));
+    assertFolderHolds(folder, folder.resolve("otherdb.mzatlas"), folder.resolve("testdb.mzatlas"));
+    final List<MzatlasInstalledRelease> installed = MzatlasInstalledRelease.scan(
+        List.of(folder.toFile()));
+    assertEquals(List.of("otherdb", "testdb"),
+        installed.stream().map(MzatlasInstalledRelease::databaseId).toList());
+    assertEquals("20261210", installed.getLast().databaseVersion());
 
-    final MzatlasArchiveRelease older = MzatlasArchive.read(
-        archive("old.mzatlas", old, "testdb/")).getFirst();
-    assertEquals(MzatlasInstallStatus.OLDER, MzatlasInstallStatus.of(older,
-        MzatlasInstalledRelease.scan(List.of(folder.toFile())).getFirst()));
+    final MzatlasArchiveRelease older = MzatlasArchive.read(archive("old.mzatlas", old));
+    assertEquals(MzatlasInstallStatus.OLDER, MzatlasInstallStatus.of(older, installed.getLast()));
   }
 
   @Test
-  void aDamagedComponentLeavesTheInstalledReleaseAlone() throws IOException {
+  void aDamagedFileLeavesTheInstalledReleaseAlone() throws IOException {
     final Path folder = Files.createDirectories(root.resolve("library"));
     final Release good = Release.of("testdb", "20261120", BUILT, "v1");
-    install(archive("good.mzatlas", good, "testdb/"), folder);
+    final File goodFile = archive("good.mzatlas", good);
+    install(goodFile, folder);
 
     final Release update = Release.of("testdb", "20261210", BUILT.plusSeconds(60), "v2");
-    final byte[] manifest = update.manifest();
-    update.files().put("spectra/a.mzspec", "tampered".getBytes(StandardCharsets.UTF_8));
-    final File archive = root.resolve("damaged.mzatlas").toFile();
-    final Map<String, byte[]> entries = new LinkedHashMap<>();
-    update.files().forEach((path, bytes) -> entries.put("testdb/" + path, bytes));
-    entries.put("testdb/manifest.json", manifest);
-    zip(archive, entries, update.date());
+    final Map<String, byte[]> entries = update.entries();
+    entries.put("testdb/spectra/a.mzspec", "tampered".getBytes(StandardCharsets.UTF_8));
+    final File download = root.resolve("damaged.mzatlas.zip").toFile();
+    deflated(download, Map.of("testdb.mzatlas", storedBytes(entries, update.date())), BUILT);
 
+    final MzatlasArchiveRelease read = MzatlasArchive.read(download);
+    assertNull(read.problem(), "the files are checked while installing");
     final IOException failure = assertThrows(IOException.class,
-        () -> install(archive, folder));
+        () -> MzatlasArchiveInstaller.install(read, folder, (_, _) -> {
+        }, () -> false));
     assertTrue(failure.getMessage().contains("spectra/a.mzspec"), failure.getMessage());
-    assertReleaseInstalled(folder, good);
-    assertFalse(Files.exists(folder.resolve(MzatlasArchiveInstaller.STAGING_DIR)));
+    assertArrayEquals(Files.readAllBytes(goodFile.toPath()),
+        Files.readAllBytes(folder.resolve("testdb.mzatlas")));
+    assertFolderHolds(folder, folder.resolve("testdb.mzatlas"));
   }
 
   @Test
   void aCanceledInstallCleansUp() throws IOException {
     final Path folder = Files.createDirectories(root.resolve("library"));
-    final File archive = archive("testdb.mzatlas", Release.of("testdb", "1", BUILT, "v1"),
-        "testdb/");
+    final File archive = archive("testdb.mzatlas", Release.of("testdb", "1", BUILT, "v1"));
     assertThrows(CancellationException.class,
-        () -> MzatlasArchiveInstaller.install(MzatlasArchive.read(archive).getFirst(), folder,
-            (_, _) -> {
-            }, () -> true));
-    try (Stream<Path> left = Files.list(folder)) {
-      assertEquals(List.of(), left.toList());
-    }
+        () -> MzatlasArchiveInstaller.install(MzatlasArchive.read(archive), folder, (_, _) -> {
+        }, () -> true));
+    assertFolderHolds(folder);
   }
 
   @Test
-  void aReleaseAtTheRootWithAMissingFileCannotBeInstalled() throws IOException {
+  void filesThatMzatlasCannotReadCannotBeInstalled() throws IOException {
     final Release release = Release.of("testdb", "1", BUILT, "v1");
-    final Map<String, byte[]> entries = new LinkedHashMap<>(Map.of("manifest.json",
-        release.manifest()));
-    release.files().forEach(entries::put);
-    entries.remove("spectra/a.mzspec");
-    final File archive = root.resolve("rootlevel.mzatlas").toFile();
-    zip(archive, entries, BUILT);
-
-    final MzatlasArchiveRelease read = MzatlasArchive.read(archive).getFirst();
-    assertEquals("testdb", read.databaseId());
-    assertNotNull(read.problem());
-    assertTrue(read.problem().contains("spectra/a.mzspec"), read.problem());
-    assertFalse(read.isInstallable());
     final Path folder = Files.createDirectories(root.resolve("library"));
-    assertThrows(IOException.class,
-        () -> MzatlasArchiveInstaller.install(read, folder, (_, _) -> {
-        }, () -> false));
-    assertFalse(Files.exists(folder.resolve("testdb")));
+
+    final Map<String, byte[]> lacking = release.entries();
+    lacking.remove("testdb/spectra/a.mzspec");
+    assertProblem(stored(root.resolve("lacking.mzatlas").toFile(), lacking, BUILT),
+        "spectra/a.mzspec", folder);
+
+    final Map<String, byte[]> extra = release.entries();
+    extra.put("readme.txt", "not part of the release".getBytes(StandardCharsets.UTF_8));
+    assertProblem(stored(root.resolve("extra.mzatlas").toFile(), extra, BUILT), "does not list",
+        folder);
+
+    final File deflatedInside = root.resolve("zipped-by-hand.mzatlas").toFile();
+    deflated(deflatedInside, release.entries(), BUILT);
+    assertProblem(deflatedInside, "build tool", folder);
+
+    final Map<String, byte[]> renamed = new LinkedHashMap<>();
+    release.entries().forEach((name, bytes) -> renamed.put(name.replace("testdb/", "other/"),
+        bytes));
+    assertProblem(stored(root.resolve("renamed.mzatlas").toFile(), renamed, BUILT),
+        "not named testdb", folder);
+
+    // a release at the root of the file is fine
+    final Map<String, byte[]> atRoot = new LinkedHashMap<>();
+    release.entries().forEach((name, bytes) -> atRoot.put(name.replace("testdb/", ""), bytes));
+    assertNull(MzatlasArchive.read(stored(root.resolve("root.mzatlas").toFile(), atRoot, BUILT))
+        .problem());
   }
 
   @Test
-  void archivesWithoutReleasesOrWithUnsafePathsAreRejected() throws IOException {
-    final File empty = root.resolve("empty.mzatlas").toFile();
-    zip(empty, Map.of("readme.txt", new byte[]{1}), BUILT);
+  void filesWithoutOneSafeReleaseAreRejected() throws IOException {
+    final File empty = stored(root.resolve("empty.mzatlas").toFile(),
+        Map.of("readme.txt", new byte[]{1}), BUILT);
     assertThrows(IOException.class, () -> MzatlasArchive.read(empty));
 
-    final File unsafe = root.resolve("unsafe.mzatlas").toFile();
+    final Map<String, byte[]> two = Release.of("testdb", "1", BUILT, "v1").entries();
+    two.putAll(Release.of("otherdb", "1", BUILT, "v1").entries());
+    final File twoReleases = stored(root.resolve("two.mzatlas").toFile(), two, BUILT);
+    assertThrows(IOException.class, () -> MzatlasArchive.read(twoReleases));
+
     final String manifest = """
         {"database_id": "testdb", "database_version": "1",
          "catalog": {"file": "../catalog.mzcat", "sha256": "%s"}, "shards": []}
         """.formatted("0".repeat(64));
-    zip(unsafe, Map.of("testdb/manifest.json", manifest.getBytes(StandardCharsets.UTF_8)), BUILT);
+    final File unsafe = stored(root.resolve("unsafe.mzatlas").toFile(),
+        Map.of("testdb/manifest.json", manifest.getBytes(StandardCharsets.UTF_8)), BUILT);
     assertThrows(IOException.class, () -> MzatlasArchive.read(unsafe));
+
+    final File noArchive = root.resolve("none.mzatlas.zip").toFile();
+    deflated(noArchive, Map.of("readme.txt", new byte[]{1}), BUILT);
+    assertThrows(IOException.class, () -> MzatlasArchive.read(noArchive));
+
+    // the manifest must come first, so the release can be listed without unpacking it all
+    final Release release = Release.of("testdb", "1", BUILT, "v1");
+    final Map<String, byte[]> manifestLast = new LinkedHashMap<>();
+    release.files().forEach((path, bytes) -> manifestLast.put("testdb/" + path, bytes));
+    manifestLast.put("testdb/manifest.json", release.manifest());
+    final File late = root.resolve("late.mzatlas.zip").toFile();
+    deflated(late, Map.of("testdb.mzatlas", storedBytes(manifestLast, BUILT)), BUILT);
+    assertThrows(IOException.class, () -> MzatlasArchive.read(late));
   }
 
   @Test
   void statusFollowsTheReleaseDates() throws IOException {
-    final File archive = archive("a.mzatlas", Release.of("testdb", "2", BUILT, "v2"), "testdb/");
-    final MzatlasArchiveRelease release = MzatlasArchive.read(archive).getFirst();
+    final MzatlasArchiveRelease release = MzatlasArchive.read(
+        archive("a.mzatlas", Release.of("testdb", "2", BUILT, "v2")));
     final MzatlasReleaseManifest otherManifest = MzatlasReleaseManifest.parse(
         Release.of("testdb", "1", BUILT, "v1").manifest());
     final File folder = root.toFile();
+    final Path path = root.resolve("testdb.mzatlas");
     assertEquals(MzatlasInstallStatus.NEW, MzatlasInstallStatus.of(release, null));
     assertEquals(MzatlasInstallStatus.NEWER, MzatlasInstallStatus.of(release,
-        new MzatlasInstalledRelease(folder, otherManifest, BUILT.minusSeconds(60))));
+        new MzatlasInstalledRelease(folder, path, otherManifest, BUILT.minusSeconds(60))));
     assertEquals(MzatlasInstallStatus.OLDER, MzatlasInstallStatus.of(release,
-        new MzatlasInstalledRelease(folder, otherManifest, BUILT.plusSeconds(60))));
+        new MzatlasInstalledRelease(folder, path, otherManifest, BUILT.plusSeconds(60))));
     assertEquals(MzatlasInstallStatus.DIFFERENT, MzatlasInstallStatus.of(release,
-        new MzatlasInstalledRelease(folder, otherManifest, BUILT.plusSeconds(1))));
+        new MzatlasInstalledRelease(folder, path, otherManifest, BUILT.plusSeconds(1))));
     assertEquals(MzatlasInstallStatus.SAME, MzatlasInstallStatus.of(release,
-        new MzatlasInstalledRelease(folder, release.manifest(), BUILT.plusSeconds(600))));
+        new MzatlasInstalledRelease(folder, path, release.manifest(), BUILT.plusSeconds(600))));
   }
 
-  private void assertReleaseInstalled(Path folder, Release release) throws IOException {
-    final Path dir = folder.resolve(release.id());
-    for (final Map.Entry<String, byte[]> file : release.files().entrySet()) {
-      assertArrayEquals(file.getValue(), Files.readAllBytes(dir.resolve(file.getKey())),
-          file.getKey());
+  private static void assertProblem(File file, String problem, Path folder) throws IOException {
+    final MzatlasArchiveRelease read = MzatlasArchive.read(file);
+    assertNotNull(read.problem(), file.getName());
+    assertTrue(read.problem().contains(problem), read.problem());
+    assertFalse(read.isInstallable());
+    assertThrows(IOException.class,
+        () -> MzatlasArchiveInstaller.install(read, folder, (_, _) -> {
+        }, () -> false));
+    assertFolderHolds(folder);
+  }
+
+  /**
+   * The folder holds exactly {@code expected}: no staging or backup left behind.
+   */
+  private static void assertFolderHolds(Path folder, Path... expected) throws IOException {
+    try (Stream<Path> files = Files.list(folder)) {
+      assertEquals(List.of(expected), files.sorted().toList());
     }
-    assertArrayEquals(release.manifest(), Files.readAllBytes(dir.resolve("manifest.json")));
-    assertEquals(FileTime.from(release.date()),
-        Files.getLastModifiedTime(dir.resolve("manifest.json")));
   }
 
   private static void install(File archive, Path folder) throws IOException {
-    MzatlasArchiveInstaller.install(MzatlasArchive.read(archive).getFirst(), folder, (_, _) -> {
+    MzatlasArchiveInstaller.install(MzatlasArchive.read(archive), folder, (_, _) -> {
     }, () -> false);
   }
 
   /**
-   * An archive with the release under {@code prefix} and a file that is not part of it.
+   * The {@code .mzatlas} file of a release.
    */
-  private File archive(String name, Release release, String prefix) throws IOException {
-    final Map<String, byte[]> entries = new LinkedHashMap<>();
-    entries.put(prefix + "manifest.json", release.manifest());
-    release.files().forEach((path, bytes) -> entries.put(prefix + path, bytes));
-    entries.put("readme.txt", "not part of the release".getBytes(StandardCharsets.UTF_8));
-    final File archive = root.resolve(name).toFile();
-    zip(archive, entries, release.date());
-    return archive;
+  private File archive(String name, Release release) throws IOException {
+    return stored(root.resolve(name).toFile(), release.entries(), release.date());
   }
 
-  private static void zip(File archive, Map<String, byte[]> entries, Instant date)
+  private static File stored(File file, Map<String, byte[]> entries, Instant date)
       throws IOException {
-    try (OutputStream file = Files.newOutputStream(archive.toPath());
-        ZipOutputStream zip = new ZipOutputStream(file)) {
+    Files.write(file.toPath(), storedBytes(entries, date));
+    return file;
+  }
+
+  /**
+   * A zip whose entries are stored, not compressed, as in {@code .mzatlas} files.
+   */
+  private static byte[] storedBytes(Map<String, byte[]> entries, Instant date) throws IOException {
+    final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+      for (final Map.Entry<String, byte[]> entry : entries.entrySet()) {
+        final ZipEntry zipEntry = new ZipEntry(entry.getKey());
+        final CRC32 crc = new CRC32();
+        crc.update(entry.getValue());
+        zipEntry.setMethod(ZipEntry.STORED);
+        zipEntry.setSize(entry.getValue().length);
+        zipEntry.setCompressedSize(entry.getValue().length);
+        zipEntry.setCrc(crc.getValue());
+        zipEntry.setLastModifiedTime(FileTime.from(date));
+        zip.putNextEntry(zipEntry);
+        zip.write(entry.getValue());
+        zip.closeEntry();
+      }
+    }
+    return bytes.toByteArray();
+  }
+
+  private static void deflated(File file, Map<String, byte[]> entries, Instant date)
+      throws IOException {
+    try (OutputStream out = Files.newOutputStream(file.toPath());
+        ZipOutputStream zip = new ZipOutputStream(out)) {
       for (final Map.Entry<String, byte[]> entry : entries.entrySet()) {
         final ZipEntry zipEntry = new ZipEntry(entry.getKey());
         zipEntry.setLastModifiedTime(FileTime.from(date));
