@@ -7,7 +7,7 @@ import org.jetbrains.annotations.Nullable;
 /**
  * How a release in an archive relates to the release of the same database that is installed
  * already. Version strings are free text and never decide precedence, so newer and older follow
- * the release dates (the time of the manifest).
+ * the release dates: when each release was last updated ({@link MzatlasArchiveRelease#date()}).
  */
 public enum MzatlasInstallStatus {
   /**
@@ -44,7 +44,8 @@ public enum MzatlasInstallStatus {
     if (Arrays.equals(release.manifest().bytes(), installed.manifest().bytes())) {
       return SAME;
     }
-    // decision: plain zip entry times have a resolution of 2 s, so closer times count as equal
+    // decision: releases without an update time in the manifest fall back to zip entry times,
+    // which have a resolution of 2 s, so closer times count as equal
     final long seconds = release.date().getEpochSecond() - installed.date().getEpochSecond();
     if (Math.abs(seconds) <= 2) {
       return DIFFERENT;

@@ -36,27 +36,40 @@ class MzatlasArchiveInstallerTest {
   Path root;
 
   /**
-   * The files of a release, by path.
+   * The files of a release, by path. The archive entries carry {@code date}; the manifest states
+   * it as the update time unless {@code statesDate} is false, as in older releases.
    */
-  private record Release(String id, String version, Map<String, byte[]> files, Instant date) {
+  private record Release(String id, String version, Map<String, byte[]> files, Instant date,
+                         boolean statesDate) {
 
     static Release of(String id, String version, Instant date, String content) {
       final Map<String, byte[]> files = new LinkedHashMap<>();
       files.put("catalog.mzcat", ("catalog " + content).getBytes(StandardCharsets.UTF_8));
       files.put("spectra/a.mzspec", ("spectra " + content).getBytes(StandardCharsets.UTF_8));
       files.put("indexes/a.mzidx", ("index " + content).getBytes(StandardCharsets.UTF_8));
-      return new Release(id, version, files, date);
+      return new Release(id, version, files, date, true);
+    }
+
+    Release withoutStatedDate() {
+      return new Release(id, version, files, date, false);
     }
 
     byte[] manifest() {
+      return manifest(statesDate ? "\"" + date + "\"" : null);
+    }
+
+    /**
+     * @param updatedAt the JSON value of the update time, or null to leave it out
+     */
+    byte[] manifest(String updatedAt) {
       return """
-          {"schema": 1, "database_id": "%s", "database_version": "%s",
+          {"schema": 2, "database_id": "%s", "database_version": "%s",%s
            "catalog": {"file": "catalog.mzcat", "sha256": "%s", "n_compounds": 2},
            "shards": [{"asset_file": "spectra/a.mzspec", "asset_sha256": "%s",
              "indexes": [{"file": "indexes/a.mzidx", "sha256": "%s"}]}]}
-          """.formatted(id, version, sha(files.get("catalog.mzcat")),
-          sha(files.get("spectra/a.mzspec")), sha(files.get("indexes/a.mzidx")))
-          .getBytes(StandardCharsets.UTF_8);
+          """.formatted(id, version, updatedAt == null ? "" : " \"updated_at\": " + updatedAt + ",",
+          sha(files.get("catalog.mzcat")), sha(files.get("spectra/a.mzspec")),
+          sha(files.get("indexes/a.mzidx"))).getBytes(StandardCharsets.UTF_8);
     }
   }
 
@@ -77,6 +90,49 @@ class MzatlasArchiveInstallerTest {
     assertEquals(size, read.sizeBytes());
     assertTrue(MzatlasArchive.isArchive(archive));
     assertFalse(MzatlasArchive.isArchive(root.resolve("testdb.zip").toFile()));
+  }
+
+  @Test
+  void theUpdateTimeComesFromTheManifest() throws IOException {
+    final Release release = Release.of("testdb", "20261210", BUILT, "v1");
+    final Map<String, byte[]> entries = new LinkedHashMap<>();
+    entries.put("testdb/manifest.json", release.manifest());
+    release.files().forEach((path, bytes) -> entries.put("testdb/" + path, bytes));
+    final File archive = root.resolve("copied.mzatlas").toFile();
+    // the archive was packed a day after the build
+    zip(archive, entries, BUILT.plusSeconds(86_400));
+
+    final MzatlasArchiveRelease read = MzatlasArchive.read(archive).getFirst();
+    assertEquals(BUILT, read.manifest().updatedAt());
+    assertEquals(BUILT, read.date());
+    final Path folder = Files.createDirectories(root.resolve("library"));
+    install(archive, folder);
+    final MzatlasInstalledRelease installed = MzatlasInstalledRelease.scan(
+        List.of(folder.toFile())).getFirst();
+    assertEquals(BUILT, installed.date());
+  }
+
+  @Test
+  void releasesThatStateNoUpdateTimeUseTheManifestFileTime() throws IOException {
+    final Release release = Release.of("testdb", "20261120", BUILT, "v1").withoutStatedDate();
+    final MzatlasArchiveRelease read = MzatlasArchive.read(
+        archive("old.mzatlas", release, "testdb/")).getFirst();
+    assertNull(read.manifest().updatedAt());
+    assertEquals(BUILT, read.date());
+    final Path folder = Files.createDirectories(root.resolve("library"));
+    MzatlasArchiveInstaller.install(read, folder, (_, _) -> {
+    }, () -> false);
+    assertEquals(BUILT, MzatlasInstalledRelease.scan(List.of(folder.toFile())).getFirst().date());
+  }
+
+  @Test
+  void anInvalidUpdateTimeIsRejected() {
+    final Release release = Release.of("testdb", "1", BUILT, "v1");
+    for (final String invalid : List.of("\"2026-12-10\"", "\"yesterday\"", "1797010325",
+        "\"\"")) {
+      assertThrows(IOException.class, () -> MzatlasReleaseManifest.parse(release.manifest(invalid)),
+          invalid);
+    }
   }
 
   @Test

@@ -120,8 +120,8 @@ public final class MzatlasArchive {
       size += Math.max(0, entry.getSize());
     }
 
-    final Instant date = manifestEntry.getLastModifiedTime() != null
-        ? manifestEntry.getLastModifiedTime().toInstant() : Instant.EPOCH;
+    final Instant date = manifest.updatedAtOr(manifestEntry.getLastModifiedTime() != null
+        ? manifestEntry.getLastModifiedTime().toInstant() : Instant.EPOCH);
     final String problem = missing.isEmpty() ? null
         : "The archive lacks " + String.join(", ", missing);
     return new MzatlasArchiveRelease(archive, manifest, manifestEntry.getName(),

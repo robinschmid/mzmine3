@@ -17,8 +17,9 @@ import org.jetbrains.annotations.NotNull;
  *
  * @param folder   the database folder
  * @param manifest the installed manifest
- * @param date     when the release was built or last updated: the time of its manifest file, which
- *                 the archive install keeps from the archive
+ * @param date     when the release was last updated, as its manifest states; for older releases
+ *                 without that, the time of the manifest file, which the archive install keeps
+ *                 from the archive
  */
 public record MzatlasInstalledRelease(@NotNull File folder,
                                       @NotNull MzatlasReleaseManifest manifest,
@@ -68,9 +69,10 @@ public record MzatlasInstalledRelease(@NotNull File folder,
       manifests.sort(null);
       for (final Path manifest : manifests) {
         try {
-          releases.add(new MzatlasInstalledRelease(folder,
-              MzatlasReleaseManifest.parse(Files.readAllBytes(manifest)),
-              Files.getLastModifiedTime(manifest).toInstant()));
+          final MzatlasReleaseManifest parsed = MzatlasReleaseManifest.parse(
+              Files.readAllBytes(manifest));
+          releases.add(new MzatlasInstalledRelease(folder, parsed,
+              parsed.updatedAtOr(Files.getLastModifiedTime(manifest).toInstant())));
         } catch (IOException e) {
           logger.log(Level.WARNING, "skipping the unreadable mzatlas manifest " + manifest, e);
         }

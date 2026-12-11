@@ -13,7 +13,8 @@ import org.jetbrains.annotations.Nullable;
  * @param manifest         the release manifest
  * @param manifestEntry    the zip entry name of the manifest
  * @param componentEntries the zip entry name of each component, by its path in the manifest
- * @param date             when the release was built or last updated: the time of its manifest
+ * @param date             when the release was last updated, as its manifest states; for older
+ *                         releases without that, the time of the manifest entry
  * @param sizeBytes        the installed size: the manifest and every component, uncompressed
  * @param problem          why the release cannot be installed, or {@code null} if it can
  */

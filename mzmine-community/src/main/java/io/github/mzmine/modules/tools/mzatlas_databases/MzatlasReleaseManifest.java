@@ -3,6 +3,8 @@ package io.github.mzmine.modules.tools.mzatlas_databases;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -10,18 +12,22 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 /**
- * The parts of an mzatlas release manifest ({@code manifest.json}) that installing needs: identity
- * and every component file with its SHA-256. Component paths are checked to stay inside the
- * release directory.
+ * The parts of an mzatlas release manifest ({@code manifest.json}) that installing needs: identity,
+ * when the release was last updated, and every component file with its SHA-256. Component paths
+ * are checked to stay inside the release directory.
  *
  * @param databaseId      the database id, also the name of the release directory
- * @param databaseVersion the release version
+ * @param databaseVersion the release version, free text
+ * @param updatedAt       when the release was last updated, or {@code null} for releases whose
+ *                        manifest does not state it
  * @param components      every file of the release besides the manifest
  * @param bytes           the manifest as read; installed byte for byte
  */
 public record MzatlasReleaseManifest(@NotNull String databaseId, @NotNull String databaseVersion,
+                                     @Nullable Instant updatedAt,
                                      @NotNull List<Component> components,
                                      byte @NotNull [] bytes) {
 
@@ -80,6 +86,12 @@ public record MzatlasReleaseManifest(@NotNull String databaseId, @NotNull String
       throw new IOException("manifest has an invalid database_id: " + id);
     }
     final String version = text(root, "database_version");
+    final Instant updatedAt;
+    try {
+      updatedAt = root.has("updated_at") ? Instant.parse(text(root, "updated_at")) : null;
+    } catch (DateTimeParseException e) {
+      throw new IOException("manifest has an invalid updated_at: " + root.get("updated_at"), e);
+    }
 
     final List<Component> components = new ArrayList<>();
     components.add(component(root.path("catalog"), "file", "sha256"));
@@ -95,8 +107,17 @@ public record MzatlasReleaseManifest(@NotNull String databaseId, @NotNull String
         throw new IOException("manifest lists " + component.path() + " twice");
       }
     }
-    return new MzatlasReleaseManifest(id, version, List.copyOf(components),
+    return new MzatlasReleaseManifest(id, version, updatedAt, List.copyOf(components),
         bytes.clone());
+  }
+
+  /**
+   * @param fileTime the time of the manifest file or archive entry
+   * @return when the release was last updated: the time the manifest states, else
+   * {@code fileTime}, which older releases keep from their build
+   */
+  public @NotNull Instant updatedAtOr(@NotNull Instant fileTime) {
+    return updatedAt != null ? updatedAt : fileTime;
   }
 
   private static @NotNull String text(@NotNull JsonNode node, @NotNull String field)

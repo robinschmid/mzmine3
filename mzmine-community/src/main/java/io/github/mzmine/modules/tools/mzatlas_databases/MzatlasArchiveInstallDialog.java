@@ -5,16 +5,21 @@ import io.github.mzmine.javafx.components.factories.FxLabels;
 import io.github.mzmine.javafx.components.factories.TableColumns;
 import io.github.mzmine.javafx.components.util.FxLayout;
 import io.github.mzmine.javafx.dialogs.DialogLoggerUtil;
+import io.github.mzmine.javafx.util.FxColorUtil;
+import io.github.mzmine.main.ConfigService;
 import io.github.mzmine.taskcontrol.TaskPriority;
 import io.github.mzmine.taskcontrol.TaskService;
+import io.github.mzmine.util.color.SimpleColorPalette;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -24,22 +29,28 @@ import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.beans.value.ChangeListener;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.OverrunStyle;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
@@ -71,8 +82,8 @@ public final class MzatlasArchiveInstallDialog {
     final BorderPane root = FxLayout.newBorderPane(FxLayout.DEFAULT_PADDING_INSETS,
         createTable());
     root.setTop(createHeader(archiveErrors));
-    root.setBottom(createActions());
-    root.setPrefSize(1100, 480);
+    root.setBottom(createFooter());
+    root.setPrefSize(1250, 420);
 
     final Scene scene = new Scene(root);
     final Stage mainWindow = DialogLoggerUtil.getMainWindow();
@@ -110,14 +121,47 @@ public final class MzatlasArchiveInstallDialog {
     new MzatlasArchiveInstallDialog(releases, errors).stage.show();
   }
 
+  /**
+   * The install buttons above the table: "Install the selected databases into" a new folder or one
+   * of the configured database folders, in one flow that wraps.
+   */
   private @NotNull VBox createHeader(@NotNull List<String> archiveErrors) {
-    final VBox header = FxLayout.newVBox(
-        FxLabels.newBoldLabel("Select the databases to install from the dropped archives."));
+    final BooleanBinding noneSelected = Bindings.createBooleanBinding(
+        () -> rows.stream().noneMatch(row -> row.selectedProperty().get()),
+        rows.stream().map(MzatlasArchiveInstallRow::selectedProperty)
+            .toArray(Observable[]::new));
+
+    final Button newFolder = FxButtons.createButton("New folder...",
+        "Choose a folder, add it to the mzatlas database folders, and install the selected"
+            + " databases into it", this::installIntoNewFolder);
+    newFolder.disableProperty().bind(noneSelected);
+    final FlowPane install = FxLayout.newFlowPane(Pos.CENTER_LEFT,
+        FxLabels.newBoldLabel("Install the selected databases into:"), newFolder);
+    // a long path must not hold the dialog wide: its button shortens to the header's width
+    install.setMinWidth(0);
+    for (final File folder : folders) {
+      final String path = folder.getAbsolutePath();
+      final Button button = FxButtons.createButton(path,
+          "Install the selected databases into " + path, () -> install(folder));
+      button.setTextOverrun(OverrunStyle.CENTER_ELLIPSIS);
+      button.maxWidthProperty().bind(install.widthProperty());
+      if (folder.isDirectory()) {
+        button.disableProperty().bind(noneSelected);
+      } else {
+        button.setDisable(true);
+        button.setTooltip(new Tooltip(path + " does not exist (an unplugged drive?)"));
+      }
+      install.getChildren().add(button);
+    }
+
+    final VBox header = FxLayout.newVBox(Pos.CENTER_LEFT,
+        new Insets(0, 0, FxLayout.DEFAULT_SPACE, 0), true, install);
     if (!archiveErrors.isEmpty()) {
       final Label errors = FxLabels.newLabel(
           "Not readable: " + String.join("; ", archiveErrors));
       errors.setWrapText(true);
-      errors.setStyle("-fx-text-fill: -fx-error-color, red;");
+      errors.setStyle("-fx-text-fill: " + FxColorUtil.colorToHex(
+          ConfigService.getDefaultColorPalette().getNegativeColor()) + ";");
       header.getChildren().add(errors);
     }
     return header;
@@ -126,10 +170,9 @@ public final class MzatlasArchiveInstallDialog {
   private @NotNull TableView<MzatlasArchiveInstallRow> createTable() {
     final TableView<MzatlasArchiveInstallRow> table = new TableView<>(rows);
     table.setEditable(true);
-    table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
     final TableColumn<MzatlasArchiveInstallRow, Boolean> select = TableColumns.createColumn("",
-        40, 40, row -> row.selectedProperty());
+        36, 36, row -> row.selectedProperty());
     select.setSortable(false);
     select.setCellFactory(_ -> new TableCell<>() {
       private final CheckBox checkBox = new CheckBox();
@@ -154,68 +197,115 @@ public final class MzatlasArchiveInstallDialog {
       }
     });
 
-    final TableColumn<MzatlasArchiveInstallRow, String> database = TableColumns.createColumn(
-        "Database", 110, row -> new ReadOnlyStringWrapper(row.release().databaseId()));
-    final TableColumn<MzatlasArchiveInstallRow, String> version = TableColumns.createColumn(
-        "Version", 80, row -> new ReadOnlyStringWrapper(row.release().databaseVersion()));
-    final TableColumn<MzatlasArchiveInstallRow, String> date = TableColumns.createColumn(
-        "Created / updated", 125, row -> new ReadOnlyStringWrapper(
-            MzatlasArchiveInstallRow.formatDate(row.release().date())));
+    // decision: preferred widths fit typical ids, versions, dates, and archive names; the
+    // installed version with its folder path takes the rest
+    final TableColumn<MzatlasArchiveInstallRow, String> database = textColumn("Database", 90, 140,
+        row -> row.release().databaseId());
+    final TableColumn<MzatlasArchiveInstallRow, String> version = textColumn("Version", 70, 90,
+        row -> row.release().databaseVersion());
+    final TableColumn<MzatlasArchiveInstallRow, String> date = textColumn("Updated", 115, 125,
+        row -> MzatlasArchiveInstallRow.formatDate(row.release().date()));
     final TableColumn<MzatlasArchiveInstallRow, Double> size = TableColumns.createColumn(
-        "Size (GB)", 75, row -> new ReadOnlyObjectWrapper<>(
+        "Size (GB)", 65, row -> new ReadOnlyObjectWrapper<>(
             MzatlasArchiveInstallRow.gigabytes(row.release().sizeBytes())));
+    size.setPrefWidth(75);
     TableColumns.setFormattedCellFactory(size, new DecimalFormat("0.00"));
-    final TableColumn<MzatlasArchiveInstallRow, String> status = TableColumns.createColumn(
-        "Status", 150, row -> new ReadOnlyStringWrapper(row.statusText()));
-    final TableColumn<MzatlasArchiveInstallRow, String> installed = TableColumns.createColumn(
-        "Installed version", 200, row -> new ReadOnlyStringWrapper(row.installedText()));
-    final TableColumn<MzatlasArchiveInstallRow, String> archive = TableColumns.createColumn(
-        "Archive", 120, row -> new ReadOnlyStringWrapper(row.release().archive().getName()));
+    final TableColumn<MzatlasArchiveInstallRow, MzatlasArchiveInstallRow> status =
+        TableColumns.createColumn("Status", 120, row -> new ReadOnlyObjectWrapper<>(row));
+    status.setPrefWidth(190);
+    status.setComparator(Comparator.comparing(MzatlasArchiveInstallRow::statusText));
+    status.setCellFactory(_ -> new StatusCell());
+    final TableColumn<MzatlasArchiveInstallRow, String> installed = textColumn(
+        "Installed version", 200, 300, MzatlasArchiveInstallRow::installedText);
+    final TableColumn<MzatlasArchiveInstallRow, String> archive = textColumn("Archive", 100, 170,
+        row -> row.release().archive().getName());
 
     table.getColumns().setAll(List.of(select, database, version, date, size, status, installed,
         archive));
+    TableColumns.setGrowColumn(table, installed);
     return table;
   }
 
-  private @NotNull VBox createActions() {
-    final BooleanBinding noneSelected = Bindings.createBooleanBinding(
-        () -> rows.stream().noneMatch(row -> row.selectedProperty().get()),
-        rows.stream().map(MzatlasArchiveInstallRow::selectedProperty)
-            .toArray(Observable[]::new));
-
-    final HBox selection = FxLayout.newHBox(Pos.CENTER_LEFT,
-        FxButtons.createButton("Select all", "Select every database that can be installed",
-            () -> setAllSelected(true)),
-        FxButtons.createButton("Select none", "Clear the selection", () -> setAllSelected(false)));
-
-    final VBox folderButtons = FxLayout.newVBox(Pos.CENTER_LEFT);
-    for (final File folder : folders) {
-      final Button button = FxButtons.createButton(folder.getAbsolutePath(),
-          "Install the selected databases into this database folder", () -> install(folder));
-      button.setMaxWidth(Double.MAX_VALUE);
-      if (folder.isDirectory()) {
-        button.disableProperty().bind(noneSelected);
-      } else {
-        button.setDisable(true);
-        button.setTooltip(new Tooltip("This folder does not exist (an unplugged drive?)"));
+  /**
+   * A text column whose cells show their full text as a tooltip, for text cut off by the width.
+   */
+  private static @NotNull TableColumn<MzatlasArchiveInstallRow, String> textColumn(
+      @NotNull String name, double minWidth, double prefWidth,
+      @NotNull Function<MzatlasArchiveInstallRow, String> text) {
+    final TableColumn<MzatlasArchiveInstallRow, String> column = TableColumns.createColumn(name,
+        minWidth, row -> new ReadOnlyStringWrapper(text.apply(row)));
+    column.setPrefWidth(prefWidth);
+    column.setCellFactory(_ -> new TableCell<>() {
+      @Override
+      protected void updateItem(String item, boolean empty) {
+        super.updateItem(item, empty);
+        final boolean blank = empty || item == null || item.isEmpty();
+        setText(blank ? null : item);
+        setTooltip(blank ? null : new Tooltip(item));
       }
-      folderButtons.getChildren().add(button);
+    });
+    return column;
+  }
+
+  /**
+   * The status of a release, colored by what installing it does: positive for a new or newer
+   * release, neutral for the same release, negative for an older or different release or one that
+   * cannot be installed. A selected row keeps the theme's text color for contrast.
+   */
+  private static final class StatusCell extends
+      TableCell<MzatlasArchiveInstallRow, MzatlasArchiveInstallRow> {
+
+    private final ChangeListener<Boolean> rowSelection = (_, _, _) -> updateColor();
+
+    private StatusCell() {
+      tableRowProperty().addListener((_, oldRow, newRow) -> {
+        if (oldRow != null) {
+          oldRow.selectedProperty().removeListener(rowSelection);
+        }
+        if (newRow != null) {
+          newRow.selectedProperty().addListener(rowSelection);
+        }
+        updateColor();
+      });
     }
 
-    final Button newFolder = FxButtons.createButton("New folder...",
-        "Choose a folder, add it to the mzatlas database folders, and install the selected"
-            + " databases into it", this::installIntoNewFolder);
-    newFolder.disableProperty().bind(noneSelected);
+    @Override
+    protected void updateItem(MzatlasArchiveInstallRow item, boolean empty) {
+      super.updateItem(item, empty);
+      setText(empty || item == null ? null : item.statusText());
+      setTooltip(empty || item == null ? null : new Tooltip(item.statusText()));
+      updateColor();
+    }
+
+    private void updateColor() {
+      final MzatlasArchiveInstallRow item = isEmpty() ? null : getItem();
+      final TableRow<?> row = getTableRow();
+      if (item == null || (row != null && row.isSelected())) {
+        setStyle(null);
+        return;
+      }
+      final SimpleColorPalette palette = ConfigService.getDefaultColorPalette();
+      final Color color = !item.release().isInstallable() ? palette.getNegativeColor()
+          : switch (item.status()) {
+            case NEW, NEWER -> palette.getPositiveColor();
+            case SAME -> palette.getNeutralColor();
+            case DIFFERENT, OLDER -> palette.getNegativeColor();
+          };
+      setStyle("-fx-text-fill: " + FxColorUtil.colorToHex(color) + ";");
+    }
+  }
+
+  /**
+   * Select all and select none below the table, cancel on the right.
+   */
+  private @NotNull HBox createFooter() {
     final Region spacer = new Region();
     HBox.setHgrow(spacer, Priority.ALWAYS);
-    final HBox lastRow = FxLayout.newHBox(Pos.CENTER_LEFT, newFolder, spacer,
-        FxButtons.createCancelButton(stage::close));
-
-    final String target = folders.isEmpty()
-        ? "No mzatlas database folder is set up yet. Install the selected databases into:"
-        : "Install the selected databases into one of the mzatlas database folders:";
-    return FxLayout.newVBox(Pos.CENTER_LEFT, FxLayout.DEFAULT_PADDING_INSETS, true, selection,
-        FxLabels.newLabel(target), folderButtons, lastRow);
+    return FxLayout.newHBox(Pos.CENTER_LEFT, FxLayout.DEFAULT_PADDING_INSETS,
+        FxButtons.createButton("Select all", "Select every database that can be installed",
+            () -> setAllSelected(true)),
+        FxButtons.createButton("Select none", "Clear the selection", () -> setAllSelected(false)),
+        spacer, FxButtons.createCancelButton(stage::close));
   }
 
   private void setAllSelected(boolean selected) {
