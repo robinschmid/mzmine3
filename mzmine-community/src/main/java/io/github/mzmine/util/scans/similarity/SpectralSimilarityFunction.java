@@ -29,7 +29,9 @@ import io.github.mzmine.datamodel.DataPoint;
 import io.github.mzmine.modules.MZmineModule;
 import io.github.mzmine.parameters.parametertypes.tolerances.MZTolerance;
 import io.github.mzmine.util.scans.ScanAlignment;
+import io.github.mzmine.util.spectraldb.entry.SpectralLibraryEntry;
 import java.util.List;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -47,6 +49,23 @@ public abstract class SpectralSimilarityFunction implements MZmineModule {
   @Nullable
   public abstract SpectralSimilarity getSimilarity(MZTolerance mzTol, int minMatch,
       DataPoint[] library, DataPoint[] query);
+
+  /**
+   * A search of many query spectra against the same library entries, prepared once, for a
+   * function that matches a library faster or differently than pair by pair (for example with an
+   * index). The library entries are used as they are, without per-pair preprocessing.
+   *
+   * @param entries  the library entries; the search refers to them by their index
+   * @param mzTol    fragment m/z tolerance
+   * @param minMatch minimum overlap in signals
+   * @return the prepared search, or null to match pair by pair with {@link #getSimilarity}
+   */
+  @Nullable
+  public LibrarySpectralSearch prepareLibrarySearch(
+      @NotNull List<? extends SpectralLibraryEntry> entries, @NotNull MZTolerance mzTol,
+      int minMatch) {
+    return null;
+  }
 
   /**
    * Align two mass lists. Override if alignement is changed in a specific spectral similarity
